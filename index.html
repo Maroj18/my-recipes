@@ -54,6 +54,12 @@
       font-size: 1.6rem;
     }
 
+    .sync-status {
+      font-size: 0.85rem;
+      color: var(--muted);
+      margin-top: 2px;
+    }
+
     .category-tabs {
       display: flex;
       gap: 8px;
@@ -248,8 +254,14 @@
 <body>
   <div class="container">
     <header>
-      <h1>🍳 My Recipe Book</h1>
-      <button id="toggleFormBtn">+ Add New Recipe</button>
+      <div>
+        <h1>🍳 My Recipe Book</h1>
+        <div id="syncStatus" class="sync-status">Checking cloud...</div>
+      </div>
+      <div style="display: flex; gap: 8px;">
+        <button id="refreshCloudBtn" class="secondary" title="Sync now">↻ Sync</button>
+        <button id="toggleFormBtn">+ Add New Recipe</button>
+      </div>
     </header>
 
     <!-- Section Switcher -->
@@ -326,6 +338,15 @@
   </div>
 
   <script>
+    // =========================================================
+    // PASTE YOUR JSONBIN.IO BIN ID AND MASTER KEY BELOW:
+    // =========================================================
+    const BIN_ID = "6b184cf975de94618d4c6f59";
+    const API_KEY = "$2a$10$jjr3Z//nT9sy8fSKpokoouGzwkOsWddQCAULbHeIqTXlFm28UM8LC";
+    // =========================================================
+
+    const CLOUD_URL = `https://jsonbin.io{BIN_ID}`;
+
     const defaultRecipes = [
       {
         id: "1",
@@ -375,7 +396,6 @@
     const CHECKS_KEY = "my_custom_recipe_checks_v1";
 
     let recipes = JSON.parse(localStorage.getItem(STORAGE_KEY)) || defaultRecipes;
-    // Ensure any older saved recipes automatically belong to Dinners
     recipes = recipes.map((r) => ({ ...r, category: r.category || "Dinners" }));
 
     let checkedState = JSON.parse(localStorage.getItem(CHECKS_KEY)) || {};
@@ -388,6 +408,8 @@
 
     let currentRecipeId = getFilteredRecipes().length ? getFilteredRecipes()[0].id : null;
 
+    const syncStatus = document.getElementById("syncStatus");
+    const refreshCloudBtn = document.getElementById("refreshCloudBtn");
     const tabDinners = document.getElementById("tabDinners");
     const tabDesserts = document.getElementById("tabDesserts");
     const recipeSelect = document.getElementById("recipeSelect");
@@ -407,8 +429,66 @@
     const clearChecksBtn = document.getElementById("clearChecksBtn");
     const deleteRecipeBtn = document.getElementById("deleteRecipeBtn");
 
-    function saveToStorage() {
+    function isCloudConfigured() {
+      return BIN_ID && !BIN_ID.includes("PASTE_") && API_KEY && !API_KEY.includes("PASTE_");
+    }
+
+    async function pushToCloud() {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(recipes));
+      if (!isCloudConfigured()) {
+        syncStatus.textContent = "Saved locally (add Bin ID & Key to sync)";
+        return;
+      }
+      syncStatus.textContent = "Syncing to cloud...";
+      try {
+        const res = await fetch(CLOUD_URL, {
+          method: "PUT",
+          headers: {
+            "Content-Type": "application/json",
+            "X-Master-Key": API_KEY
+          },
+          body: JSON.stringify(recipes)
+        });
+        if (!res.ok) throw new Error("Cloud save failed");
+        syncStatus.textContent = "☁️ Synced (" + new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) + ")";
+      } catch {
+        syncStatus.textContent = "⚠️ Offline — saved locally";
+      }
+    }
+
+    async function pullFromCloud() {
+      if (!isCloudConfigured()) {
+        syncStatus.textContent = "Local mode";
+        return;
+      }
+      syncStatus.textContent = "Loading from cloud...";
+      try {
+        const res = await fetch(CLOUD_URL + "/latest", {
+          headers: { "X-Master-Key": API_KEY }
+        });
+        if (!res.ok) throw new Error("Cloud fetch failed");
+        const data = await res.json();
+        const cloudRecipes = data.record;
+
+        if (Array.isArray(cloudRecipes) && cloudRecipes.length > 0 && cloudRecipes[0].title) {
+          recipes = cloudRecipes.map((r) => ({ ...r, category: r.category || "Dinners" }));
+          localStorage.setItem(STORAGE_KEY, JSON.stringify(recipes));
+          const filtered = getFilteredRecipes();
+          if (!filtered.some((r) => r.id === currentRecipeId)) {
+            currentRecipeId = filtered.length ? filtered[0].id : null;
+          }
+          renderSelect();
+          renderRecipe();
+          syncStatus.textContent = "☁️ Up to date";
+        } else {
+          await pushToCloud();
+        }
+      } catch {
+        syncStatus.textContent = "⚠️ Offline — using saved copy";
+      }
+    }
+
+    function saveChecks() {
       localStorage.setItem(CHECKS_KEY, JSON.stringify(checkedState));
     }
 
@@ -480,7 +560,7 @@
           if (!checkedState[recipe.id]) checkedState[recipe.id] = {};
           checkedState[recipe.id][index] = checkbox.checked;
           li.classList.toggle("checked", checkbox.checked);
-          saveToStorage();
+          saveChecks();
         });
 
         li.appendChild(checkbox);
@@ -496,6 +576,7 @@
       });
     }
 
+    refreshCloudBtn.addEventListener("click", pullFromCloud);
     tabDinners.addEventListener("click", () => switchCategory("Dinners"));
     tabDesserts.addEventListener("click", () => switchCategory("Desserts"));
 
@@ -507,7 +588,7 @@
     clearChecksBtn.addEventListener("click", () => {
       if (currentRecipeId && checkedState[currentRecipeId]) {
         delete checkedState[currentRecipeId];
-        saveToStorage();
+        saveChecks();
         renderRecipe();
       }
     });
@@ -541,7 +622,7 @@
       addRecipeCard.classList.add("hidden");
     });
 
-    saveRecipeBtn.addEventListener("click", () => {
+    saveRecipeBtn.addEventListener("click", async () => {
       const category = document.getElementById("newCategory").value;
       const title = document.getElementById("newTitle").value.trim();
       const rawIngredients = document.getElementById("newIngredients").value.trim();
@@ -578,7 +659,6 @@
       tabDinners.classList.toggle("active", category === "Dinners");
       tabDesserts.classList.toggle("active", category === "Desserts");
 
-      saveToStorage();
       renderSelect();
       renderRecipe();
 
@@ -586,19 +666,22 @@
       document.getElementById("newIngredients").value = "";
       document.getElementById("newSteps").value = "";
       addRecipeCard.classList.add("hidden");
+
+      await pushToCloud();
     });
 
-    deleteRecipeBtn.addEventListener("click", () => {
+    deleteRecipeBtn.addEventListener("click", async () => {
       if (!currentRecipeId) return;
       if (!confirm("Delete this recipe?")) return;
 
       recipes = recipes.filter((r) => r.id !== currentRecipeId);
       delete checkedState[currentRecipeId];
+      saveChecks();
       const filtered = getFilteredRecipes();
       currentRecipeId = filtered.length ? filtered[0].id : null;
-      saveToStorage();
       renderSelect();
       renderRecipe();
+      await pushToCloud();
     });
 
     document.getElementById("exportBtn").addEventListener("click", () => {
@@ -617,17 +700,17 @@
       const file = e.target.files[0];
       if (!file) return;
       const reader = new FileReader();
-      reader.onload = (event) => {
+      reader.onload = async (event) => {
         try {
           const imported = JSON.parse(event.target.result);
           if (Array.isArray(imported)) {
             recipes = imported.map((r) => ({ ...r, category: r.category || "Dinners" }));
             const filtered = getFilteredRecipes();
             currentRecipeId = filtered.length ? filtered[0].id : null;
-            saveToStorage();
             renderSelect();
             renderRecipe();
-            alert("Recipes imported!");
+            await pushToCloud();
+            alert("Recipes imported and synced!");
           }
         } catch {
           alert("Invalid JSON file.");
@@ -636,9 +719,9 @@
       reader.readAsText(file);
     });
 
-    saveToStorage();
     renderSelect();
     renderRecipe();
+    pullFromCloud();
   </script>
 </body>
 </html>
